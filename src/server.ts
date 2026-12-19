@@ -1,12 +1,11 @@
 import { app } from "./app";
 import { connectDB } from "./config/db";
 import { env } from "./config/env";
-import { mongoClient } from "./config/auth";
 
 async function bootstrap() {
-  await mongoClient.connect();
   await connectDB();
-  app.listen(env.PORT, () => console.log(`Bechedaw server listening on port ${env.PORT}`));
+  const port = Number(process.env.PORT) || env.PORT || 5000;
+  app.listen(port, "0.0.0.0", () => console.log(`Bechedaw server listening on port ${port}`));
 }
 
 bootstrap().catch((err) => {
