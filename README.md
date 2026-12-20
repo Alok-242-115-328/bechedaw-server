@@ -1,4 +1,5 @@
-# Bechedaw.com — Backend (`bechedaw-server`)
+# Bechedaw.com
+Backend (`bechedaw-server`)
 
 REST API and webhook service for **Bechedaw.com**, built with **Node.js**, **Express**, and **MongoDB / Mongoose**, powering authenticated role workflows, Stripe payment verification, state-machine order guards, and live bill/order payloads.
 
