@@ -21,6 +21,7 @@ export const auth = betterAuth({
   baseURL: env.BETTER_AUTH_URL,
   basePath: "/api/auth",
   trustedOrigins,
+
   advanced: {
     trustedProxyHeaders: true,
     useSecureCookies: env.FRONTEND_URL.startsWith("https://"),
@@ -82,6 +83,11 @@ export const auth = betterAuth({
     },
   },
   plugins: [jwt()],
+
+account: {
+    skipStateCookieCheck: true,
+  },
+
 });
 
 export type AuthUser = {
