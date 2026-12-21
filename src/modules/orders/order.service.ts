@@ -45,6 +45,7 @@ function safeProfile(value: any) {
     address: text(profile.address),
     avatar,
     photo: avatar,
+    profilePhoto: avatar,
   };
 }
 
@@ -65,7 +66,7 @@ function productInfo(value: any) {
 
 function paymentLabel(value: any) {
   const status = text(value).toLowerCase();
-  return ["paid", "success", "completed", "confirmed"].includes(status) ? "paid" : "pending";
+  return ["paid", "success", "completed", "confirmed", "refunded"].includes(status) ? "paid" : "pending";
 }
 
 type FulfillmentStatus = "pending" | "confirmed" | "cancelled" | "shipped" | "delivered";
@@ -94,6 +95,8 @@ function shapeOrder(row: any, fallbackTransactionId = "", fallbackPaidAt: any = 
   const refundStatus = lower(raw.refundStatus) === "refunded" || lower(raw.status) === "refunded" ? "refunded" : lower(raw.refundStatus) || "none";
   const net = Math.max(0, totalAmount - refundedAmount);
   const status = lower(raw.status) === "refunded" ? "refunded" : fulfillmentStatus(raw.status);
+  const cancelledBy = raw.cancelledBy ? text(raw.cancelledBy) : null;
+  const refundMessage = raw.refundMessage ? text(raw.refundMessage) : (refundStatus === "refunded" ? "Admin sent the money to the buyer as a refund" : null);
   return {
     ...raw,
     buyer,
@@ -114,11 +117,12 @@ function shapeOrder(row: any, fallbackTransactionId = "", fallbackPaidAt: any = 
     refundedAmount,
     refundStatus,
     refundedAt: raw.refundedAt || null,
+    refundMessage,
     cancelledAt: raw.cancelledAt || null,
-    cancelledBy: raw.cancelledBy || null,
+    cancelledBy,
     paymentIntentId: raw.paymentIntentId || null,
     transactionId: paid ? transactionId : undefined,
-    adminContact: (status === "cancelled" || status === "refunded") ? adminContact : null,
+    adminContact: (status === "cancelled" || status === "refunded" || cancelledBy || refundStatus === "refunded") ? adminContact : null,
     createdAt: raw.createdAt || raw.updatedAt || null,
     paidAt,
     shippedAt: raw.shippedAt || null,
@@ -202,9 +206,9 @@ export async function updateOrderStatus(authId: string, id: string, status: stri
     if (lower(order.status) === "refunded" || lower((order as any).refundStatus) === "refunded") throw new AppError(409, "Refunded orders cannot be cancelled");
     if (buyerOwner && !admin) {
       if (!paid) throw new AppError(400, "Only paid orders can be cancelled by buyer");
-      (order as any).cancelledBy = "buyer";
+      (order as any).cancelledBy = "Buyer";
     } else if (sellerOwner || admin) {
-      (order as any).cancelledBy = admin && !sellerOwner ? "admin" : "seller";
+      (order as any).cancelledBy = admin && !sellerOwner ? "User" : "Seller";
     } else {
       throw new AppError(403, "Forbidden");
     }

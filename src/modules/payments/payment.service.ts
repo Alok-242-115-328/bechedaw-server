@@ -196,8 +196,20 @@ export async function verifyPayment(payload: { transactionId?: string; status?: 
 }
 
 export async function adminListPayments() {
-  const rows = await Payment.find().populate("buyer", "name email").populate("seller", "name email").populate("order", "amount status").sort({ createdAt: -1 }).lean();
-  return rows.map((row: any) => ({ ...row, currency: "BDT", amount: Number(row?.amount || 0) }));
+  const rows = await Payment.find().populate("buyer", "name email").populate("seller", "name email").populate("order", "amount status paymentStatus refundStatus refundedAmount refundedAt refundMessage cancelledBy cancelledAt").sort({ createdAt: -1 }).lean();
+  return rows.map((row: any) => {
+    const order: any = row?.order && typeof row.order === "object" ? row.order : null;
+    return {
+      ...row,
+      currency: "BDT",
+      amount: Number(row?.amount || 0),
+      refundedAmount: Math.max(0, Number(order?.refundedAmount || 0)),
+      refundStatus: order?.refundStatus || "none",
+      refundMessage: order?.refundMessage || (String(order?.refundStatus || "").toLowerCase() === "refunded" ? "Admin sent the money to the buyer as a refund" : null),
+      cancelledBy: order?.cancelledBy || null,
+      cancelledAt: order?.cancelledAt || null,
+    };
+  });
 }
 
 function refundAmountFromStripe(obj: any) {
@@ -221,10 +233,11 @@ export async function syncRefundFromStripe(payload: { orderId?: string; paymentI
   const status = lower(payload.status || payload.raw?.status);
   const refunded = status === "succeeded" || status === "refunded" || refundedAmount > 0;
   if (refunded) {
-    if (lower((order as any).refundStatus) !== "refunded" || lower(order.status) !== "refunded") {
+    if (lower((order as any).refundStatus) !== "refunded" || lower(order.status) !== "refunded" || !text((order as any).refundMessage)) {
       (order as any).refundStatus = "refunded";
       (order as any).refundedAmount = refundedAmount || Number(order.amount || 0);
       (order as any).refundedAt = (order as any).refundedAt || new Date();
+      (order as any).refundMessage = "Admin sent the money to the buyer as a refund";
       order.status = "refunded" as any;
       order.paymentStatus = "paid";
       await order.save();
@@ -268,6 +281,7 @@ export async function adminRefundOrder(orderId: string) {
     (order as any).refundStatus = "refunded";
     (order as any).refundedAmount = refundedAmount;
     (order as any).refundedAt = (order as any).refundedAt || new Date();
+    (order as any).refundMessage = "Admin sent the money to the buyer as a refund";
     (order as any).paymentIntentId = paymentIntentId;
     order.status = "refunded" as any;
     order.paymentStatus = "paid";

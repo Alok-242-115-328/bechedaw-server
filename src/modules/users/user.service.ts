@@ -11,16 +11,17 @@ function contactValue(value: any) {
   const text = value === undefined || value === null ? "" : String(value).trim();
   return text || "Not provided";
 }
-
 export async function getAdminContact() {
   const admin: any = await User.findOne({ role: "admin", isBlocked: { $ne: true } }).select("name email phone address profileImage avatar photo image").sort({ createdAt: 1 }).lean();
   if (!admin) return null;
+  const profilePhoto = admin.profileImage || admin.avatar || admin.image || admin.photo || null;
   return {
     name: contactValue(admin.name),
     email: contactValue(admin.email),
     phone: contactValue(admin.phone),
     address: contactValue(admin.address),
-    avatar: admin.profileImage || admin.avatar || admin.image || null,
+    avatar: profilePhoto,
+    profilePhoto,
   };
 }
 
