@@ -1,5 +1,8 @@
+import crypto from "crypto";
+import { Types } from "mongoose";
 import { AppError } from "../../utils/AppError";
 import { Order } from "./order.model";
+import { Terminate } from "./terminate.model";
 import { Payment } from "../payments/payment.model";
 import { Listing } from "../listings/listing.model";
 import { User } from "../users/user.model";
@@ -245,4 +248,57 @@ export async function updateOrderStatus(authId: string, id: string, status: stri
     getAdminContact(),
   ]);
   return shapeOrder(updated, text(payment?.transactionId), payment?.createdAt || null, adminContact);
+}
+
+function normalizeAdminEmail(value: any) {
+  return text(value).trim().toLowerCase();
+}
+
+function hashCode(value: string) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.scryptSync(value, salt, 64).toString("hex");
+  return `${salt}:${hash}`;
+}
+
+function verifyCode(value: string, stored: string) {
+  const [salt, expectedHex] = stored.split(":");
+  if (salt && expectedHex && /^[0-9a-f]{128}$/i.test(expectedHex)) {
+    const expected = Buffer.from(expectedHex, "hex");
+    const actual = crypto.scryptSync(value, salt, expected.length);
+    return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+  }
+  const expected = Buffer.from(stored);
+  const actual = Buffer.from(value);
+  return expected.length > 0 && expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+}
+
+export async function setTerminateCode(payload: { adminEmail?: string; terminateCode?: string }) {
+  const adminEmail = normalizeAdminEmail(payload.adminEmail);
+  const terminateCode = text(payload.terminateCode);
+  if (!adminEmail || !terminateCode) throw new AppError(403, "adminEmail and terminateCode are required");
+  const record: any = await Terminate.findOneAndUpdate(
+    { adminEmail },
+    { $set: { terminateCode: hashCode(terminateCode) }, $setOnInsert: { adminEmail } },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  ).lean();
+  return { adminEmail, updatedAt: record?.updatedAt || new Date() };
+}
+
+export async function deleteAdminOrder(id: string) {
+  if (!Types.ObjectId.isValid(id)) throw new AppError(400, "Invalid order id");
+  const order = await Order.findByIdAndDelete(id);
+  if (!order) throw new AppError(404, "Order not found");
+  await Payment.deleteMany({ order: order._id });
+  return { deleted: true, id: String(order._id) };
+}
+
+export async function terminateOrderHistory(payload: { adminEmail?: string; terminateCode?: string; authEmail?: string }) {
+  const adminEmail = normalizeAdminEmail(payload.adminEmail);
+  const authEmail = normalizeAdminEmail(payload.authEmail);
+  const terminateCode = text(payload.terminateCode);
+  if (!adminEmail || !terminateCode || adminEmail !== authEmail) throw new AppError(403, "Invalid terminate credentials");
+  const record: any = await Terminate.findOne({ adminEmail }).lean();
+  if (!record || !verifyCode(terminateCode, text(record.terminateCode))) throw new AppError(403, "Invalid terminate code");
+  await Promise.all([Order.deleteMany({}), Payment.deleteMany({})]);
+  return { deleted: true, message: "Our website order history fully deleted." };
 }

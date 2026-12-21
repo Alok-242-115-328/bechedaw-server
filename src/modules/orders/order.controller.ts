@@ -9,3 +9,6 @@ export const getById = catchAsync(async (req, res) => sendResponse(res, 200, "Or
 export const adminList = catchAsync(async (_req, res) => sendResponse(res, 200, "Orders fetched", await svc.adminListOrders()));
 export const updateStatus = catchAsync(async (req, res) => sendResponse(res, 200, "Order updated", await svc.updateOrderStatus(req.user!.id, String(req.params.id), req.body.status, req.user!.role)));
 export const adminRefund = catchAsync(async (req, res) => sendResponse(res, 200, "Order refunded", await (await import("../payments/payment.service")).adminRefundOrder(String(req.params.id))));
+export const adminDelete = catchAsync(async (req, res) => sendResponse(res, 200, "Order deleted", await svc.deleteAdminOrder(String(req.params.id))));
+export const setTerminateCode = catchAsync(async (req, res) => sendResponse(res, 200, "Terminate code updated", await svc.setTerminateCode(req.body)));
+export const terminateOrders = catchAsync(async (req, res) => res.status(200).json(await svc.terminateOrderHistory({ ...req.body, authEmail: req.user!.email })));
