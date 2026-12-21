@@ -30,6 +30,7 @@ export async function createOrder(authId: string, payload: { listingId: string; 
 function text(value: any) {
   return value === undefined || value === null ? "" : String(value);
 }
+function lower(value: any) { return text(value).toLowerCase(); }
 
 function safeProfile(value: any) {
   const profile = value && typeof value === "object" ? value : {};
@@ -89,6 +90,10 @@ function shapeOrder(row: any, fallbackTransactionId = "", fallbackPaidAt: any = 
   const paid = paymentLabel(raw.paymentStatus) === "paid";
   const transactionId = text(raw.transactionId || fallbackTransactionId);
   const paidAt = raw.paidAt || fallbackPaidAt || (paid ? raw.updatedAt || raw.createdAt : null);
+  const refundedAmount = Math.max(0, Number(raw.refundedAmount || 0));
+  const refundStatus = lower(raw.refundStatus) === "refunded" || lower(raw.status) === "refunded" ? "refunded" : lower(raw.refundStatus) || "none";
+  const net = Math.max(0, totalAmount - refundedAmount);
+  const status = lower(raw.status) === "refunded" ? "refunded" : fulfillmentStatus(raw.status);
   return {
     ...raw,
     buyer,
@@ -99,13 +104,20 @@ function shapeOrder(row: any, fallbackTransactionId = "", fallbackPaidAt: any = 
     product,
     amount: totalAmount,
     totalAmount,
-    status: fulfillmentStatus(raw.status),
+    status,
     rawStatus: text(raw.status) || "pending",
     paymentStatus: paid ? "paid" : "pending",
     rawPaymentStatus: text(raw.paymentStatus) || "pending",
     paidAmount: paid ? totalAmount : 0,
+    netAmount: paid ? net : 0,
+    refundedAmount,
+    refundStatus,
+    refundedAt: raw.refundedAt || null,
+    cancelledAt: raw.cancelledAt || null,
+    cancelledBy: raw.cancelledBy || null,
+    paymentIntentId: raw.paymentIntentId || null,
     transactionId: paid ? transactionId : undefined,
-    adminContact: fulfillmentStatus(raw.status) === "cancelled" ? adminContact : null,
+    adminContact: (status === "cancelled" || status === "refunded") ? adminContact : null,
     createdAt: raw.createdAt || raw.updatedAt || null,
     paidAt,
     shippedAt: raw.shippedAt || null,
@@ -128,7 +140,7 @@ async function withReceipt(rows: any[], withPurchaseSummary = false) {
     return shapeOrder(row, payment?.transactionId || "", payment?.paidAt || null, adminContact);
   });
   if (!withPurchaseSummary) return shaped;
-  const totalCost = shaped.reduce((sum: number, row: any) => sum + Number(row.paidAmount || 0), 0);
+  const totalCost = shaped.reduce((sum: number, row: any) => sum + Number(row.netAmount || 0), 0);
   const paidOrders = shaped.filter((row: any) => row.paymentStatus === "paid").length;
   const purchaseSummary = { totalCost, totalPurchases: shaped.length, purchaseCount: shaped.length, paidOrders };
   return shaped.map((row: any) => ({ ...row, purchaseSummary }));
@@ -177,33 +189,50 @@ export async function updateOrderStatus(authId: string, id: string, status: stri
   if (!["confirmed", "cancelled", "shipped", "delivered", "received"].includes(requested)) throw new AppError(400, "Invalid status transition");
   const current = fulfillmentStatus(order.status);
   const next = (requested === "received" ? "delivered" : requested) as FulfillmentStatus;
-  if (current === next) throw new AppError(409, `Status is already ${next}`);
   const uid = String(user._id);
   const admin = text(role).toLowerCase() === "admin";
   const sellerOwner = String(order.seller) === uid;
   const buyerOwner = String(order.buyer) === uid;
+  const paid = text(order.paymentStatus).toLowerCase() === "paid";
 
-  if (current === "pending") {
-    if (next !== "confirmed" && next !== "cancelled") throw new AppError(409, "Pending orders can only be confirmed or cancelled");
-    if (!admin && !sellerOwner) throw new AppError(403, "Forbidden");
-  } else if (current === "cancelled") {
-    if (next !== "confirmed") throw new AppError(409, "Cancelled orders can only be re-confirmed");
-    if (!admin && !sellerOwner) throw new AppError(403, "Forbidden");
-  } else if (current === "confirmed") {
-    if (next !== "shipped") throw new AppError(409, "Confirmed orders can only be shipped");
-    if (!admin && !sellerOwner) throw new AppError(403, "Forbidden");
-  } else if (current === "shipped") {
-    if (next !== "delivered") throw new AppError(409, "Shipped orders can only be delivered");
-    if (text(order.paymentStatus).toLowerCase() !== "paid") throw new AppError(400, "Order must be paid before delivery");
-    if (!admin && !buyerOwner) throw new AppError(403, "Forbidden");
+  if (requested === "cancelled") {
+    if (current === "cancelled") throw new AppError(409, "Status is already cancelled");
+    if (current === "delivered") throw new AppError(409, "Delivered orders cannot be cancelled");
+    if (lower(order.status) === "refunded" || lower((order as any).refundStatus) === "refunded") throw new AppError(409, "Refunded orders cannot be cancelled");
+    if (buyerOwner && !admin) {
+      if (!paid) throw new AppError(400, "Only paid orders can be cancelled by buyer");
+      (order as any).cancelledBy = "buyer";
+    } else if (sellerOwner || admin) {
+      (order as any).cancelledBy = admin && !sellerOwner ? "admin" : "seller";
+    } else {
+      throw new AppError(403, "Forbidden");
+    }
+    order.status = "cancelled" as any;
+    (order as any).cancelledAt = (order as any).cancelledAt || new Date();
+    await order.save();
   } else {
-    throw new AppError(409, "Delivered orders are terminal");
+    if (current === next) throw new AppError(409, `Status is already ${next}`);
+    if (current === "pending") {
+      if (next !== "confirmed") throw new AppError(409, "Pending orders can only be confirmed or cancelled");
+      if (!admin && !sellerOwner) throw new AppError(403, "Forbidden");
+    } else if (current === "cancelled") {
+      if (next !== "confirmed") throw new AppError(409, "Cancelled orders can only be re-confirmed");
+      if (!admin && !sellerOwner) throw new AppError(403, "Forbidden");
+    } else if (current === "confirmed") {
+      if (next !== "shipped") throw new AppError(409, "Confirmed orders can only be shipped");
+      if (!admin && !sellerOwner) throw new AppError(403, "Forbidden");
+    } else if (current === "shipped") {
+      if (next !== "delivered") throw new AppError(409, "Shipped orders can only be delivered");
+      if (!paid) throw new AppError(400, "Order must be paid before delivery");
+      if (!admin && !buyerOwner) throw new AppError(403, "Forbidden");
+    } else {
+      throw new AppError(409, "Delivered orders are terminal");
+    }
+    order.status = requested === "received" ? "received" : (next as any);
+    if (next === "shipped") (order as any).shippedAt = new Date();
+    if (next === "delivered") (order as any).deliveredAt = new Date();
+    await order.save();
   }
-
-  order.status = requested === "received" ? "received" : next;
-  if (next === "shipped") order.shippedAt = new Date();
-  if (next === "delivered") order.deliveredAt = new Date();
-  await order.save();
   const updated = await Order.findById(id).populate("listing", LISTING_FIELDS).populate("buyer", USER_FIELDS).populate("seller", USER_FIELDS).lean();
   if (!updated) return order;
   const [payment, adminContact]: any[] = await Promise.all([

@@ -8,3 +8,4 @@ export const sellerOrders = catchAsync(async (req, res) => sendResponse(res, 200
 export const getById = catchAsync(async (req, res) => sendResponse(res, 200, "Order fetched", await svc.getOrderById(req.user!.id, String(req.params.id), req.user!.role === "admin")));
 export const adminList = catchAsync(async (_req, res) => sendResponse(res, 200, "Orders fetched", await svc.adminListOrders()));
 export const updateStatus = catchAsync(async (req, res) => sendResponse(res, 200, "Order updated", await svc.updateOrderStatus(req.user!.id, String(req.params.id), req.body.status, req.user!.role)));
+export const adminRefund = catchAsync(async (req, res) => sendResponse(res, 200, "Order refunded", await (await import("../payments/payment.service")).adminRefundOrder(String(req.params.id))));

@@ -19,25 +19,45 @@ function makeTxId() {
   return `BCD-${Date.now()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
 }
 
+function text(value: any) { return value === undefined || value === null ? "" : String(value); }
+function lower(value: any) { return text(value).toLowerCase(); }
+function isPaidValue(value: any) { return lower(value) === "paid"; }
+
 async function markPaid(payment: any, order: any, gatewayResponse?: any) {
-  const paymentAlreadyPaid = payment.status === "paid" || payment.status === "success";
-  if (!paymentAlreadyPaid) {
+  const session = gatewayResponse && typeof gatewayResponse === "object" ? gatewayResponse : {};
+  const paymentIntentId = text((session as any).payment_intent || (session as any).paymentIntentId || order?.paymentIntentId || payment?.gatewayResponse?.payment_intent);
+  const tx = text(payment.transactionId);
+  const paymentAlreadyPaid = ["paid", "success"].includes(lower(payment.status));
+
+  if (!paymentAlreadyPaid || (paymentIntentId && text(payment.gatewayResponse?.payment_intent) !== paymentIntentId) || (gatewayResponse && payment.gatewayResponse !== gatewayResponse)) {
     payment.status = "paid";
-    payment.gatewayResponse = gatewayResponse || payment.gatewayResponse;
+    if (gatewayResponse) payment.gatewayResponse = gatewayResponse;
     await payment.save();
   }
-  let orderSynced = false;
-  if (order.paymentStatus !== "paid" || !order.paidAt || String(order.transactionId || "") !== String(payment.transactionId || "")) {
-    order.paymentStatus = "paid";
-    order.paidAt = order.paidAt || new Date();
-    order.transactionId = payment.transactionId;
-    await order.save();
-    orderSynced = true;
+
+  const nextStatus = lower(order.status) === "pending" ? "confirmed" : order.status;
+  const orderNeedsSync = !isPaidValue(order.paymentStatus) || lower(order.status) === "pending" || !order.paidAt || text(order.transactionId) !== tx || (paymentIntentId && text(order.paymentIntentId) !== paymentIntentId);
+  if (orderNeedsSync) {
+    // atomic/idempotent: only confirm pending orders; never override cancelled/refunded/shipped/delivered states except payment fields
+    await Order.updateOne(
+      { _id: order._id },
+      [{
+        $set: {
+          paymentStatus: "paid",
+          status: { $cond: [{ $eq: [{ $toLower: { $ifNull: ["$status", "pending"] } }, "pending"] }, "confirmed", "$status"] },
+          paidAt: { $ifNull: ["$paidAt", new Date()] },
+          transactionId: tx,
+          ...(paymentIntentId ? { paymentIntentId } : {}),
+        }
+      }]
+    );
+    const fresh = await Order.findById(order._id);
+    if (fresh) order = fresh;
   }
-  if (!paymentAlreadyPaid || orderSynced) {
-    await Notification.create({ user: order.buyer, title: "Payment successful", message: `Order payment paid. Tx: ${payment.transactionId}`, type: "payment", link: "/dashboard/user" });
+  if (!paymentAlreadyPaid || orderNeedsSync) {
+    await Notification.create({ user: order.buyer, title: "Payment successful", message: `Order payment paid. Tx: ${tx}`, type: "payment", link: "/dashboard/user" });
   }
-  return { payment, order, alreadyVerified: paymentAlreadyPaid && !orderSynced };
+  return { payment, order, alreadyVerified: paymentAlreadyPaid && !orderNeedsSync };
 }
 
 async function createStripeCheckoutSession(order: any, buyer: any, transactionId: string, amount: number) {
@@ -90,10 +110,15 @@ export async function initiatePayment(authId: string, payload: { orderId: string
 
   const session = await createStripeCheckoutSession(order, buyer, transactionId, amount);
   if (!session.url) throw new AppError(502, "Stripe checkout URL unavailable");
+  const paymentIntentId = text((session as any).payment_intent);
+  if (paymentIntentId && text((order as any).paymentIntentId) !== paymentIntentId) {
+    (order as any).paymentIntentId = paymentIntentId;
+    await order.save();
+  }
 
   if (existing) {
     existing.method = "stripe";
-    existing.gatewayResponse = { ...(existing.gatewayResponse || {}), stripeSessionId: session.id, checkoutUrl: session.url, verifiedAmount: amount };
+    existing.gatewayResponse = { ...(existing.gatewayResponse || {}), stripeSessionId: session.id, checkoutUrl: session.url, verifiedAmount: amount, ...(paymentIntentId ? { payment_intent: paymentIntentId } : {}) };
     await existing.save();
     return { payment: existing, url: session.url, sessionId: session.id, orderId: order._id };
   }
@@ -106,7 +131,7 @@ export async function initiatePayment(authId: string, payload: { orderId: string
     method: "stripe",
     status: "initiated",
     transactionId,
-    gatewayResponse: { stripeSessionId: session.id, checkoutUrl: session.url, verifiedAmount: amount },
+    gatewayResponse: { stripeSessionId: session.id, checkoutUrl: session.url, verifiedAmount: amount, ...(paymentIntentId ? { payment_intent: paymentIntentId } : {}) },
   });
   return { payment, url: session.url, sessionId: session.id, orderId: order._id };
 }
@@ -172,4 +197,86 @@ export async function verifyPayment(payload: { transactionId?: string; status?: 
 
 export async function adminListPayments() {
   return Payment.find().populate("buyer", "name email").populate("seller", "name email").populate("order", "amount status").sort({ createdAt: -1 });
+}
+
+function refundAmountFromStripe(obj: any) {
+  const amount = Number(obj?.amount_refunded ?? obj?.amount ?? 0);
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  // Stripe refund/charge amounts are minor units when coming from Stripe objects
+  return amount >= 100 ? amount / 100 : amount;
+}
+
+export async function syncRefundFromStripe(payload: { orderId?: string; paymentIntentId?: string; refundId?: string; amount?: number; status?: string; raw?: any }) {
+  const paymentIntentId = text(payload.paymentIntentId || payload.raw?.payment_intent || payload.raw?.paymentIntent?.id);
+  const orderId = text(payload.orderId || payload.raw?.metadata?.orderId);
+  let order = orderId ? await Order.findById(orderId) : null;
+  if (!order && paymentIntentId) order = await Order.findOne({ paymentIntentId });
+  if (!order && paymentIntentId) {
+    const payment = await Payment.findOne({ $or: [{ "gatewayResponse.payment_intent": paymentIntentId }, { "gatewayResponse.id": paymentIntentId }] }).sort({ createdAt: -1 });
+    if (payment) order = await Order.findById(payment.order);
+  }
+  if (!order) return null;
+  const refundedAmount = Math.max(0, Number(payload.amount || 0) || refundAmountFromStripe(payload.raw));
+  const status = lower(payload.status || payload.raw?.status);
+  const refunded = status === "succeeded" || status === "refunded" || refundedAmount > 0;
+  if (refunded) {
+    if (lower((order as any).refundStatus) !== "refunded" || lower(order.status) !== "refunded") {
+      (order as any).refundStatus = "refunded";
+      (order as any).refundedAmount = refundedAmount || Number(order.amount || 0);
+      (order as any).refundedAt = (order as any).refundedAt || new Date();
+      order.status = "refunded" as any;
+      order.paymentStatus = "paid";
+      await order.save();
+    }
+  } else if (status === "failed") {
+    if (lower((order as any).refundStatus) !== "refunded") {
+      (order as any).refundStatus = "failed";
+      await order.save();
+    }
+  }
+  return order;
+}
+
+export async function adminRefundOrder(orderId: string) {
+  const order = await Order.findById(orderId);
+  if (!order) throw new AppError(404, "Order not found");
+  if (lower(order.status) !== "cancelled") throw new AppError(400, "Only cancelled orders can be refunded");
+  if (lower(order.paymentStatus) !== "paid") throw new AppError(400, "Only paid orders can be refunded");
+  if (lower((order as any).refundStatus) === "refunded" || lower(order.status) === "refunded") {
+    return { order, alreadyRefunded: true };
+  }
+
+  const payment = await Payment.findOne({ order: order._id, status: { $in: ["paid", "success"] } }).sort({ createdAt: -1 });
+  const stripe = getStripe();
+  const paymentIntentId = text((order as any).paymentIntentId || (payment?.gatewayResponse as any)?.payment_intent || (payment?.gatewayResponse as any)?.paymentIntentId);
+  if (!paymentIntentId) throw new AppError(400, "Stripe payment intent not found for this order");
+
+  let refund: any;
+  try {
+    refund = await stripe.refunds.create(
+      { payment_intent: paymentIntentId, metadata: { orderId: String(order._id) } },
+      { idempotencyKey: `refund_${String(order._id)}` }
+    );
+  } catch (err: any) {
+    console.error("Stripe refund failed:", { orderId: String(order._id), paymentIntentId, message: err?.message, code: err?.code, raw: err?.raw?.message });
+    throw new AppError(502, err?.raw?.message || err?.message || "Stripe refund failed");
+  }
+
+  const refundedAmount = refundAmountFromStripe(refund) || Number(order.amount || 0);
+  if (lower(refund.status) === "succeeded" || lower(refund.status) === "pending") {
+    (order as any).refundStatus = "refunded";
+    (order as any).refundedAmount = refundedAmount;
+    (order as any).refundedAt = (order as any).refundedAt || new Date();
+    (order as any).paymentIntentId = paymentIntentId;
+    order.status = "refunded" as any;
+    order.paymentStatus = "paid";
+    await order.save();
+    if (payment) {
+      payment.gatewayResponse = { ...(payment.gatewayResponse || {}), refund };
+      await payment.save();
+    }
+    return { order, refund, alreadyRefunded: false };
+  }
+
+  throw new AppError(502, `Refund not completed (status: ${text(refund.status) || "unknown"})`);
 }

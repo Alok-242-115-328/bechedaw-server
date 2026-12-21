@@ -10,6 +10,8 @@ import { verifyJWT } from "./middlewares/verifyJWT";
 import { validateRequest } from "./middlewares/validateRequest";
 import * as userController from "./modules/users/user.controller";
 import { selectRoleSchema } from "./modules/users/user.validation";
+import * as orderController from "./modules/orders/order.controller";
+import { requireRole } from "./middlewares/requireRole";
 
 import userRoutes from "./modules/users/user.routes";
 import sellerApplicationRoutes from "./modules/sellerApplications/sellerApp.routes";
@@ -57,6 +59,7 @@ app.use("/api/users", userRoutes);
 app.use("/api/seller-applications", sellerApplicationRoutes);
 app.use("/api/categories", categoryRoutes);
 app.use("/api/listings", listingRoutes);
+app.post("/api/admin/orders/:id/refund", verifyJWT, requireRole("admin"), orderController.adminRefund);
 app.use("/api/orders", orderRoutes);
 app.use("/api/payments", paymentRoutes);
 app.use("/api/reviews", reviewRoutes);

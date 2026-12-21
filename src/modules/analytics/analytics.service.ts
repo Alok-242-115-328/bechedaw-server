@@ -15,6 +15,7 @@ const paidOrderMatch = { $expr: { $or: [
   { $in: [{ $toLower: { $ifNull: ["$paymentStatus", ""] } }, ["paid", "success", "completed", "confirmed"]] },
   { $in: [{ $toLower: { $ifNull: ["$status", ""] } }, ["paid", "completed", "confirmed"]] },
 ] } };
+const activePaidOrderMatch = { $and: [paidOrderMatch, { $expr: { $not: [{ $in: [{ $toLower: { $ifNull: ["$status", ""] } }, ["cancelled", "refunded"]] }] } }, { $expr: { $ne: [{ $toLower: { $ifNull: ["$refundStatus", ""] } }, "refunded"] } }] };
 
 function normalizeRange(range?: string): AnalyticsRange {
   const r = String(range || "month").toLowerCase();
@@ -91,7 +92,7 @@ export async function adminDashboard(range?: string) {
     ]),
     Order.aggregate([
       { $addFields: { __at: dateExpr() } },
-      { $match: { $and: [{ __at: { $gte: start } }, paidOrderMatch] } },
+      { $match: { $and: [{ __at: { $gte: start } }, activePaidOrderMatch] } },
       { $group: { _id: { $dateToString: { format: bucket, date: "$__at", timezone: TZ } }, orders: { $sum: 1 }, revenue: { $sum: { $ifNull: ["$amount", 0] } } } },
       { $sort: { _id: 1 } },
       { $project: { _id: 0, label: "$_id", orders: 1, revenue: 1 } },
@@ -110,13 +111,12 @@ export async function adminDashboard(range?: string) {
       { $sort: { "_id.y": 1, "_id.m": 1 } },
       { $project: { _id: 0, month: { $concat: [{ $toString: "$_id.y" }, "-", { $toString: "$_id.m" }] }, status: "$_id.status", count: 1 } },
     ]),
-    Payment.aggregate([
-      { $match: { $and: [paidPaymentMatch] } },
-      { $group: { _id: "$transactionId", amount: { $first: { $ifNull: ["$amount", 0] } } } },
-      { $group: { _id: null, totalRevenue: { $sum: "$amount" }, totalPayments: { $sum: 1 } } },
+    Order.aggregate([
+      { $match: { $and: [activePaidOrderMatch] } },
+      { $group: { _id: null, totalRevenue: { $sum: { $ifNull: ["$amount", 0] } }, totalPayments: { $sum: 1 } } },
     ]),
     Order.aggregate([
-      { $match: { $and: [paidOrderMatch] } },
+      { $match: { $and: [activePaidOrderMatch] } },
       { $count: "count" },
     ]),
   ]);
@@ -147,7 +147,7 @@ export async function sellerDashboard(authId: string, range?: string) {
     ]),
     Order.aggregate([
       { $addFields: { __at: dateExpr() } },
-      { $match: { $and: [{ seller: sellerId, __at: { $gte: start } }, paidOrderMatch] } },
+      { $match: { $and: [{ seller: sellerId, __at: { $gte: start } }, activePaidOrderMatch] } },
       { $group: { _id: { $dateToString: { format: bucket, date: "$__at", timezone: TZ } }, orders: { $sum: 1 }, revenue: { $sum: { $ifNull: ["$amount", 0] } } } },
       { $sort: { _id: 1 } },
       { $project: { _id: 0, label: "$_id", orders: 1, revenue: 1 } },
@@ -158,13 +158,12 @@ export async function sellerDashboard(authId: string, range?: string) {
       { $limit: 5 },
       { $project: { title: 1, price: 1, views: 1, status: 1 } },
     ]),
-    Payment.aggregate([
-      { $match: { $and: [{ seller: sellerId }, paidPaymentMatch] } },
-      { $group: { _id: "$transactionId", amount: { $first: { $ifNull: ["$amount", 0] } } } },
-      { $group: { _id: null, totalRevenue: { $sum: "$amount" }, totalPayments: { $sum: 1 } } },
+    Order.aggregate([
+      { $match: { $and: [{ seller: sellerId }, activePaidOrderMatch] } },
+      { $group: { _id: null, totalRevenue: { $sum: { $ifNull: ["$amount", 0] } }, totalPayments: { $sum: 1 } } },
     ]),
     Order.aggregate([
-      { $match: { $and: [{ seller: sellerId }, paidOrderMatch] } },
+      { $match: { $and: [{ seller: sellerId }, activePaidOrderMatch] } },
       { $count: "count" },
     ]),
   ]);
@@ -207,7 +206,7 @@ export async function userDashboard(authId: string, range?: string) {
     ]),
     Order.aggregate([
       { $match: { $and: [{ buyer: userId }, buyerPaidMatch] } },
-      { $group: { _id: null, totalSpent: { $sum: { $ifNull: ["$amount", 0] } }, paidOrders: { $sum: 1 } } },
+      { $group: { _id: null, totalSpent: { $sum: { $max: [0, { $subtract: [{ $ifNull: ["$amount", 0] }, { $ifNull: ["$refundedAmount", 0] }] }] } }, paidOrders: { $sum: 1 } } },
     ]),
     Order.aggregate([
       { $addFields: { __at: dateExpr() } },

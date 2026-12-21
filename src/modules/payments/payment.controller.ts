@@ -43,6 +43,12 @@ export const webhook = async (req: any, res: any) => {
     if (event.type === "checkout.session.completed") {
       const session = event.data.object as Stripe.Checkout.Session;
       await svc.verifyStripeCheckout(session.id);
+    } else if (event.type === "charge.refunded") {
+      const charge = event.data.object as Stripe.Charge;
+      await svc.syncRefundFromStripe({ paymentIntentId: String((charge as any).payment_intent || ""), amount: Number((charge as any).amount_refunded || 0) / 100, status: "refunded", raw: charge });
+    } else if (event.type === "refund.updated" || event.type === "refund.created") {
+      const refund = event.data.object as Stripe.Refund;
+      await svc.syncRefundFromStripe({ paymentIntentId: String((refund as any).payment_intent || ""), amount: Number((refund as any).amount || 0) / 100, status: String((refund as any).status || ""), raw: refund });
     }
     res.json({ received: true });
   } catch (err: any) {
