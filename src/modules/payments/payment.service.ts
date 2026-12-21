@@ -62,25 +62,25 @@ async function markPaid(payment: any, order: any, gatewayResponse?: any) {
 
 async function createStripeCheckoutSession(order: any, buyer: any, transactionId: string, amount: number) {
   const stripe = getStripe();
-  const amountMinor = Math.round(amount * 100);
-  if (!Number.isFinite(amountMinor) || amountMinor <= 0) throw new AppError(400, "Invalid order amount for Stripe");
+  const amountInBDT = Number(amount);
+  const amountMinor = Math.round(amountInBDT * 100);
+  if (!Number.isFinite(amountInBDT) || !Number.isFinite(amountMinor) || amountMinor <= 0) throw new AppError(400, "Invalid order amount for Stripe");
+  if (amountMinor < 10000) throw new AppError(400, "Minimum payable amount is 100 BDT");
   const frontend = new URL(env.FRONTEND_URL).origin;
   const success_url = `${frontend}/payment/success?session_id={CHECKOUT_SESSION_ID}&orderId=${encodeURIComponent(String(order._id))}`;
   const cancel_url = `${frontend}/payment/failed?orderId=${encodeURIComponent(String(order._id))}`;
   try {
     return await stripe.checkout.sessions.create({
       mode: "payment",
+      allowed_payment_method_types: ["card"],
       client_reference_id: transactionId,
       customer_email: buyer.email || undefined,
       success_url,
       cancel_url,
-      line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: amountMinor, product_data: { name: String(order.listing?.title || "Bechedaw Order") } } }],
-      metadata: { orderId: String(order._id), userId: String(buyer._id), transactionId, amount: String(amount) },
-  managed_payments: { enabled: false },   // ← এই লাইনটি যোগ করুন
-
+      line_items: [{ quantity: 1, price_data: { currency: "bdt", unit_amount: amountMinor, product_data: { name: String(order.listing?.title || "Bechedaw Order") } } }],
+      metadata: { orderId: String(order._id), userId: String(buyer._id), transactionId, amount: String(amountInBDT), currency: "BDT" },
+      managed_payments: { enabled: false },
     });
-   
-
   } catch (err: any) {
     console.error("Stripe checkout.session.create failed:", { message: err?.message, type: err?.type, code: err?.code, raw: err?.raw?.message });
     throw new AppError(502, err?.raw?.message || err?.message || "Stripe checkout session creation failed");
@@ -103,7 +103,7 @@ export async function initiatePayment(authId: string, payload: { orderId: string
 
   const existing = await Payment.findOne({ order: order._id, status: { $in: ["initiated", "success", "paid"] } }).sort({ createdAt: -1 });
   if (existing && (existing.status === "success" || existing.status === "paid")) {
-    return { payment: existing, alreadyVerified: true, url: (existing.gatewayResponse as any)?.checkoutUrl || null, sessionId: (existing.gatewayResponse as any)?.stripeSessionId || null, orderId: order._id };
+    return { payment: existing, alreadyVerified: true, url: (existing.gatewayResponse as any)?.checkoutUrl || null, sessionId: (existing.gatewayResponse as any)?.stripeSessionId || null, orderId: order._id, currency: "BDT" };
   }
   const transactionId = existing?.transactionId || makeTxId();
   if (existing && Number(existing.amount) !== amount) { existing.amount = amount; existing.transactionId = transactionId; }
@@ -120,7 +120,7 @@ export async function initiatePayment(authId: string, payload: { orderId: string
     existing.method = "stripe";
     existing.gatewayResponse = { ...(existing.gatewayResponse || {}), stripeSessionId: session.id, checkoutUrl: session.url, verifiedAmount: amount, ...(paymentIntentId ? { payment_intent: paymentIntentId } : {}) };
     await existing.save();
-    return { payment: existing, url: session.url, sessionId: session.id, orderId: order._id };
+    return { payment: existing, url: session.url, sessionId: session.id, orderId: order._id, currency: "BDT" };
   }
 
   const payment = await Payment.create({
@@ -133,7 +133,7 @@ export async function initiatePayment(authId: string, payload: { orderId: string
     transactionId,
     gatewayResponse: { stripeSessionId: session.id, checkoutUrl: session.url, verifiedAmount: amount, ...(paymentIntentId ? { payment_intent: paymentIntentId } : {}) },
   });
-  return { payment, url: session.url, sessionId: session.id, orderId: order._id };
+  return { payment, url: session.url, sessionId: session.id, orderId: order._id, currency: "BDT" };
 }
 
 export async function verifyStripeCheckout(sessionId: string) {
@@ -196,14 +196,15 @@ export async function verifyPayment(payload: { transactionId?: string; status?: 
 }
 
 export async function adminListPayments() {
-  return Payment.find().populate("buyer", "name email").populate("seller", "name email").populate("order", "amount status").sort({ createdAt: -1 });
+  const rows = await Payment.find().populate("buyer", "name email").populate("seller", "name email").populate("order", "amount status").sort({ createdAt: -1 }).lean();
+  return rows.map((row: any) => ({ ...row, currency: "BDT", amount: Number(row?.amount || 0) }));
 }
 
 function refundAmountFromStripe(obj: any) {
   const amount = Number(obj?.amount_refunded ?? obj?.amount ?? 0);
   if (!Number.isFinite(amount) || amount <= 0) return 0;
-  // Stripe refund/charge amounts are minor units when coming from Stripe objects
-  return amount >= 100 ? amount / 100 : amount;
+  // Stripe refund/charge amounts are minor units (poisha for BDT)
+  return amount / 100;
 }
 
 export async function syncRefundFromStripe(payload: { orderId?: string; paymentIntentId?: string; refundId?: string; amount?: number; status?: string; raw?: any }) {
@@ -243,7 +244,7 @@ export async function adminRefundOrder(orderId: string) {
   if (lower(order.status) !== "cancelled") throw new AppError(400, "Only cancelled orders can be refunded");
   if (lower(order.paymentStatus) !== "paid") throw new AppError(400, "Only paid orders can be refunded");
   if (lower((order as any).refundStatus) === "refunded" || lower(order.status) === "refunded") {
-    return { order, alreadyRefunded: true };
+    return { order, alreadyRefunded: true, currency: "BDT" };
   }
 
   const payment = await Payment.findOne({ order: order._id, status: { $in: ["paid", "success"] } }).sort({ createdAt: -1 });
@@ -275,7 +276,7 @@ export async function adminRefundOrder(orderId: string) {
       payment.gatewayResponse = { ...(payment.gatewayResponse || {}), refund };
       await payment.save();
     }
-    return { order, refund, alreadyRefunded: false };
+    return { order, refund, alreadyRefunded: false, currency: "BDT" };
   }
 
   throw new AppError(502, `Refund not completed (status: ${text(refund.status) || "unknown"})`);

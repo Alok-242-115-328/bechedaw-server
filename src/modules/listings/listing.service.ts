@@ -21,6 +21,7 @@ export async function shapeListings(listings: any[]): Promise<any[]> {
     return {
       ...listing,
       price: Number.isFinite(price) ? price : 0,
+      currency: "BDT",
       averageRating: summary?.averageRating ? Math.round(Number(summary.averageRating) * 10) / 10 : 0,
       reviewCount: Number(summary?.reviewCount || 0),
     };

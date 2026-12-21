@@ -104,6 +104,7 @@ function shapeOrder(row: any, fallbackTransactionId = "", fallbackPaidAt: any = 
     product,
     amount: totalAmount,
     totalAmount,
+    currency: "BDT",
     status,
     rawStatus: text(raw.status) || "pending",
     paymentStatus: paid ? "paid" : "pending",
@@ -142,7 +143,7 @@ async function withReceipt(rows: any[], withPurchaseSummary = false) {
   if (!withPurchaseSummary) return shaped;
   const totalCost = shaped.reduce((sum: number, row: any) => sum + Number(row.netAmount || 0), 0);
   const paidOrders = shaped.filter((row: any) => row.paymentStatus === "paid").length;
-  const purchaseSummary = { totalCost, totalPurchases: shaped.length, purchaseCount: shaped.length, paidOrders };
+  const purchaseSummary = { totalCost, totalPurchases: shaped.length, purchaseCount: shaped.length, paidOrders, currency: "BDT" };
   return shaped.map((row: any) => ({ ...row, purchaseSummary }));
 }
 

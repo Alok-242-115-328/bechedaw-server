@@ -125,7 +125,7 @@ export async function adminDashboard(range?: string) {
   const series = zeroFill(r, startLocal, count, ordersAgg, ["orders", "revenue"]);
   const confirmedOrders = Number(confirmedAgg[0]?.count || 0);
   return {
-    summary: { users, sellers, listings, orders, payments, confirmedOrders, categories, totalRevenue: Number(revenueAgg[0]?.totalRevenue || 0) },
+    summary: { users, sellers, listings, orders, payments, confirmedOrders, categories, totalRevenue: Number(revenueAgg[0]?.totalRevenue || 0), currency: "BDT" },
     monthlyOrders: series,
     series,
     popularCategories: (popularCategories || []).map((c: any) => ({ ...c, category: c.category || "Unknown", listings: Number(c.listings || 0), views: Number(c.views || 0) })),
@@ -181,6 +181,7 @@ export async function sellerDashboard(authId: string, range?: string) {
       sold: statusMap.sold || 0,
       totalViews,
       totalRevenue: Number(revenueAgg[0]?.totalRevenue || 0),
+      currency: "BDT",
       totalPayments,
       payments: totalPayments,
       confirmedOrders: Number(confirmedAgg[0]?.count || 0),
@@ -234,6 +235,7 @@ export async function userDashboard(authId: string, range?: string) {
       completed: statusMap.completed || 0,
       cancelled: statusMap.cancelled || 0,
       totalSpent: Number(paidSpendAgg[0]?.totalSpent || 0),
+      currency: "BDT",
       paidOrders: Number(paidSpendAgg[0]?.paidOrders || 0),
     },
     monthlyOrders: series,
