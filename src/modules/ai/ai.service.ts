@@ -1,13 +1,16 @@
 import { env } from "../../config/env";
 import { Listing } from "../listings/listing.model";
+import { User } from "../users/user.model";
+
+const DEVELOPER_INFO = `Bechedaw.com was designed and developed by Alok Talukder, a Full-Stack Web Engineer specializing in Next.js, TypeScript, Express, and MongoDB.`;
 
 const FAQ = `Bechedaw is a community marketplace for pre-owned goods (all prices in BDT).
+- Developer: ${DEVELOPER_INFO}
 - How to buy: Browse Listings -> open a listing -> click Buy Now to create an order -> complete checkout -> track status (pending -> confirmed -> shipped -> delivered).
 - Payment method: Checkout supports Stripe-based payment verification; prices are verified server-side (never trust frontend price).
 - Admin protection & security: Public listings require admin approval before going live; role/ownership guards protect actions; orders and payments are verified on the server.
 - Selling: Register with Sell intent -> submit seller application -> wait for admin approval -> create listings.`;
 
-// স্পেস ও সিম্বল বাদ দিয়ে তুলনা করার জন্য (যেমন: "i phone 15" == "iphone15")
 function normalizeText(text: string): string {
   return String(text || "")
     .toLowerCase()
@@ -25,7 +28,6 @@ function parseBudgetMax(query: string): number | null {
   return match[2] ? num * 1000 : num;
 }
 
-// যেমন: "250 BDT product u have?" থেকে 250 বের করবে
 function parseExactPrice(query: string): number | null {
   if (parseBudgetMax(query) !== null) return null;
   const q = query.toLowerCase();
@@ -51,39 +53,91 @@ function conditionNote(condition?: string, rating?: number): string {
   return `Check seller details & listing photos before ordering${ratingText}.`;
 }
 
-function answerNonProductIntent(query: string): string | null {
+async function getAdminContactReply(): Promise<string> {
+  try {
+    const admins = await User.find({ role: "admin" })
+      .select("name email phone phoneNumber mobile")
+      .limit(3)
+      .lean();
+
+    if (!admins.length) {
+      return "Certainly, Sir. Admin contact details are currently managed internally. Please use our Help Center or contact support through the platform.";
+    }
+
+    const lines = admins.map((a: any) => {
+      const name = a.name || "Platform Admin";
+      const phone = a.phone || a.phoneNumber || a.mobile;
+      const email = a.email;
+      const contactParts = [
+        phone ? `Phone: ${phone}` : null,
+        email ? `Email: ${email}` : null,
+      ].filter(Boolean);
+      return `- ${name}${contactParts.length ? ` (${contactParts.join(", ")})` : ""}`;
+    });
+
+    return [
+      "Certainly, Sir! Here are our official Admin contact details:",
+      ...lines,
+      "",
+      "For your safety, all listings require admin approval and all payments are verified server-side.",
+    ].join("\n");
+  } catch {
+    return "I am sorry, Sir. I could not fetch the admin profile details right now. Please try again in a moment.";
+  }
+}
+
+async function answerNonProductIntent(query: string): Promise<string | null> {
   if (isPriceOrBudgetQuery(query)) return null;
-  const q = query.toLowerCase();
+  const q = query.toLowerCase().trim();
 
-  if (/(how to buy|buy|order|checkout|deliver|delivered|track)/.test(q)) {
-    return [
-      "How to buy on Bechedaw.com:",
-      "1. Open a listing and click Buy Now to create an order.",
-      "2. Proceed to Checkout and complete payment.",
-      "3. Track your order flow: pending -> confirmed -> shipped -> delivered (cancelled/refunded if applicable).",
-    ].join("\n");
+  // গ্রিটিংস
+  if (/^(hi|hello|hey|assalamu|salam|good morning|good evening|good afternoon)\b/.test(q)) {
+    return "Good day, Sir! How may I help you today? You can ask me about available products, prices in BDT, buying steps, payment methods, or our admin/developer details.";
   }
 
-  if (/(payment|pay|stripe|method|card|refund)/.test(q)) {
-    return [
-      "Payment method & billing on Bechedaw.com:",
-      "- Active flow uses Stripe-based checkout/verification with all prices in BDT.",
-      "- Final pricing and payment confirmation are verified server-side (frontend price is never trusted).",
-    ].join("\n");
+  // ডেভেলপার ইনফো
+  if (/(developer|who made|who built|creator|programmer|owner of code|made this website)/.test(q)) {
+    return `Certainly, Sir! ${DEVELOPER_INFO}\nIf you have any technical feedback or questions, feel free to let me know.`;
   }
 
+  // অ্যাডমিনের নাম ও নাম্বার / কন্টাক্ট
+  if (/(who is.*admin|admin.*name|admin.*number|admin.*phone|admin.*contact|how.*admin|contact.*admin)/.test(q)) {
+    return getAdminContactReply();
+  }
+
+  // অ্যাডমিন সিকিউরিটি
   if (/(admin|security|protected|safe|scam|verify|approval|guard)/.test(q)) {
     return [
-      "Admin protection & security:",
-      "- Listings go through admin approval before appearing publicly.",
+      "Certainly, Sir! Here is how Bechedaw.com keeps you protected:",
+      "- Every listing goes through admin approval before appearing publicly.",
       "- Role & ownership guards block unauthorized actions (e.g., buying your own listing).",
-      "- Orders and payments are validated server-side, and historical records stay protected.",
+      "- Orders and payments are validated server-side, keeping all records secure.",
     ].join("\n");
   }
 
+  // কেনার নিয়ম
+  if (/(how to buy|buy|order|checkout|deliver|delivered|track)/.test(q)) {
+    return [
+      "Certainly, Sir! Here is how you can buy on Bechedaw.com:",
+      "1. Open a listing and click Buy Now to create an order.",
+      "2. Proceed to Checkout and complete payment.",
+      "3. Track your order status: pending -> confirmed -> shipped -> delivered.",
+    ].join("\n");
+  }
+
+  // পেমেন্ট মেথড
+  if (/(payment|pay|stripe|method|card|refund)/.test(q)) {
+    return [
+      "Certainly, Sir! Here are our payment & billing details:",
+      "- We use Stripe-based checkout and verification with all prices in BDT.",
+      "- Final pricing and payment confirmation are verified securely on the server.",
+    ].join("\n");
+  }
+
+  // বিক্রি করার নিয়ম
   if (/(sell|seller|create listing|apply)/.test(q)) {
     return [
-      "How to sell on Bechedaw.com:",
+      "Certainly, Sir! To sell on Bechedaw.com:",
       "1. Register with Sell intent and submit a seller application.",
       "2. Wait for admin approval.",
       "3. Create listings from Seller Dashboard -> My Listings.",
@@ -94,9 +148,6 @@ function answerNonProductIntent(query: string): string | null {
 }
 
 function localRecommend(query: string, listings: any[]) {
-  const intentReply = answerNonProductIntent(query);
-  if (intentReply) return intentReply;
-
   const q = query.toLowerCase();
   const asksQuality = /(good|bad|worth|quality|reliable|safe|recommend|best|review)/.test(q);
   const budget = parseBudgetMax(query);
@@ -115,29 +166,25 @@ function localRecommend(query: string, listings: any[]) {
 
   let filtered = listings;
   let header = asksQuality
-    ? "Here is a quick quality & value check based on real listing data:"
-    : "Here are real Bechedaw listings I found:";
+    ? "Certainly, Sir! Here is a quick quality & value check based on real listing data:"
+    : "Certainly, Sir! Here are the matching Bechedaw listings I found:";
 
-  // ১. এক্সাক্ট প্রাইস ম্যাচ (যেমন: "250 BDT product u have?")
   if (exactPrice !== null) {
     const exactMatches = listings.filter((l) => Number(l.price) === exactPrice);
     if (exactMatches.length) {
       filtered = exactMatches;
-      header = `Approved listings priced at ${exactPrice.toLocaleString("en-BD")} BDT (${exactMatches.length} found):`;
+      header = `Certainly, Sir! Approved listings priced at ${exactPrice.toLocaleString("en-BD")} BDT (${exactMatches.length} found):`;
     } else {
-      return `No approved listing is priced at exactly ${exactPrice.toLocaleString("en-BD")} BDT right now.`;
+      return `I am sorry, Sir. At this time, there is no approved product priced at ${exactPrice.toLocaleString("en-BD")} BDT on our website. Please try another price range or browse all listings.`;
     }
-  }
-  // ২. বাজেট/আন্ডার ম্যাচ (যেমন: "Under 5k BDT")
-  else if (budget !== null) {
+  } else if (budget !== null) {
     filtered = listings.filter((l) => Number(l.price) <= budget);
     if (!filtered.length) {
-      return `No approved listings found under ${budget.toLocaleString("en-BD")} BDT right now. Try browsing all listings.`;
+      return `I am sorry, Sir. At this time, there are no approved products under ${budget.toLocaleString("en-BD")} BDT on our website. Please try a higher budget or browse all listings.`;
     }
-    header = `Approved listings under ${budget.toLocaleString("en-BD")} BDT (${filtered.length} found):`;
+    header = `Certainly, Sir! Approved listings under ${budget.toLocaleString("en-BD")} BDT (${filtered.length} found):`;
   }
 
-  // ৩. স্পেস-ফ্রি স্মার্ট সার্চ ("iphone" দিলেও "i phone 15" পাবে)
   const picks = tokens.length
     ? filtered.filter((l) => {
         const rawCombined = [
@@ -159,7 +206,7 @@ function localRecommend(query: string, listings: any[]) {
     : filtered;
 
   if (tokens.length > 0 && picks.length === 0 && budget === null && exactPrice === null) {
-    return `No approved listings matched "${tokens.join(" ")}" right now. Try another keyword or browse all listings.`;
+    return `I am sorry, Sir. At this time, this type of product ("${tokens.join(" ")}") is not available on our website. Please try another keyword or browse our available listings.`;
   }
 
   const chosen = (picks.length ? picks : filtered).slice(0, budget !== null || exactPrice !== null ? 10 : 5);
@@ -170,13 +217,19 @@ function localRecommend(query: string, listings: any[]) {
     return `- ${l.title} (${Number(l.price).toLocaleString("en-BD")} BDT, ${l.condition}, ${l.location})\n  ${note}\n  /listings/${l._id}`;
   });
 
-  return `${header}\n${lines.join("\n")}\n\nOpen any listing to inspect full details and reviews.`;
+  return `${header}\n${lines.join("\n")}\n\nPlease click any listing to inspect full details and reviews, Sir.`;
 }
 
 export async function chatAssistant(message: string) {
-  const intentReply = answerNonProductIntent(message);
+  const intentReply = await answerNonProductIntent(message);
+  if (intentReply) {
+    return {
+      reply: intentReply,
+      source: "intent",
+      listings: [],
+    };
+  }
 
-  // সব approved প্রোডাক্ট আনা হচ্ছে যাতে কোনো প্রোডাক্ট সার্চ মিস না হয়
   const listings = await Listing.find({ status: "approved" })
     .populate("category", "name")
     .sort({ price: 1, views: -1, createdAt: -1 })
@@ -211,18 +264,18 @@ export async function chatAssistant(message: string) {
     return {
       reply: localRecommend(message, listings),
       source: "local-fallback",
-      listings: intentReply ? [] : context.slice(0, 5),
+      listings: context.slice(0, 5),
     };
   }
 
-  const prompt = `You are Bechedaw Assistant for a pre-owned marketplace.
+  const prompt = `You are a polite, professional Bechedaw Assistant for a pre-owned marketplace.
+Tone: Respectful, warm, and concise (address users politely as "Sir" when natural).
 Rules:
+- If no matching listing exists, politely say: "I am sorry, Sir. At this time, this type of product is not available on our website."
 - Treat spaced/unspaced names as matches (e.g., "iphone" matches "i phone 15").
-- If the user asks for an exact price (like "250 BDT product u have?") or a budget filter (like "Under 5k BDT"), list ONLY matching approved listings from context with BDT prices and /listings/<id> paths.
-- For FAQ / buying / payment (Stripe) / admin security questions, answer directly and accurately from FAQ without forcing listing cards.
+- For exact price or budget queries, list ONLY matching approved listings from context with BDT prices and /listings/<id> paths.
 - ALWAYS display prices in BDT (e.g., "15,000 BDT"). NEVER use "$" or "USD".
 - When users ask if a product is good/bad/worth it, give a concise, honest assessment using condition, rating, and price.
-- Keep answers concise and helpful.
 FAQ:
 ${FAQ}
 
@@ -242,12 +295,12 @@ User message: ${message}`;
     const json: any = await r.json();
     const rawReply = json?.candidates?.[0]?.content?.parts?.[0]?.text || localRecommend(message, listings);
     const reply = rawReply.replace(/\$\s?([\d,]+(?:\.\d{1,2})?)/g, "$1 BDT");
-    return { reply, source: "gemini", listings: intentReply ? [] : context.slice(0, 5) };
+    return { reply, source: "gemini", listings: context.slice(0, 5) };
   } catch {
     return {
       reply: localRecommend(message, listings),
       source: "local-fallback",
-      listings: intentReply ? [] : context.slice(0, 5),
+      listings: context.slice(0, 5),
     };
   }
 }
