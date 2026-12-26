@@ -18,6 +18,10 @@ function parseBudgetMax(query: string): number | null {
   return match[2] ? num * 1000 : num;
 }
 
+function isBudgetQuery(query: string): boolean {
+  return parseBudgetMax(query) !== null || /\bunder\s+\d+/i.test(query);
+}
+
 function conditionNote(condition?: string, rating?: number): string {
   const c = String(condition || "").toLowerCase();
   const ratingText = rating && rating > 0 ? ` (${rating.toFixed(1)}★)` : "";
@@ -28,6 +32,7 @@ function conditionNote(condition?: string, rating?: number): string {
 }
 
 function answerNonProductIntent(query: string): string | null {
+  if (isBudgetQuery(query)) return null;
   const q = query.toLowerCase();
 
   if (/(how to buy|buy|order|checkout|deliver|delivered|track)/.test(q)) {
@@ -39,7 +44,7 @@ function answerNonProductIntent(query: string): string | null {
     ].join("\n");
   }
 
-  if (/(payment|pay|stripe|method|card|bdt|refund)/.test(q)) {
+  if (/(payment|pay|stripe|method|card|refund)/.test(q)) {
     return [
       "Payment method & billing on Bechedaw.com:",
       "- Active flow uses Stripe-based checkout/verification with all prices in BDT.",
@@ -75,28 +80,30 @@ function localRecommend(query: string, listings: any[]) {
   const q = query.toLowerCase();
   const asksQuality = /(good|bad|worth|quality|reliable|safe|recommend|best|review)/.test(q);
   const budget = parseBudgetMax(query);
-  const tokens = q.split(/\s+/).filter((t) => t.length > 1 && !["under", "below", "k"].includes(t));
+  const stopWords = new Set(["under", "below", "bdt", "tk", "k", "max", "upto", "up", "to", "listings", "listing"]);
+  const tokens = q
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length > 1 && !stopWords.has(t));
 
   let filtered = listings;
   if (budget !== null) {
-    const withinBudget = listings.filter((l) => Number(l.price) <= budget);
-    if (withinBudget.length) filtered = withinBudget;
+    filtered = listings.filter((l) => Number(l.price) <= budget);
+    if (!filtered.length) {
+      return `No approved listings found under ${budget.toLocaleString("en-BD")} BDT right now. Try browsing all listings.`;
+    }
   }
 
-  const picks = filtered
-    .filter((l) =>
-      tokens.some((tok) =>
-        [l.title, l.description, l.location, l.condition].some((v) =>
-          String(v || "").toLowerCase().includes(tok)
+  const picks = tokens.length
+    ? filtered.filter((l) =>
+        tokens.some((tok) =>
+          [l.title, l.description, l.location, l.condition].some((v) =>
+            String(v || "").toLowerCase().includes(tok)
+          )
         )
       )
-    )
-    .slice(0, 3);
+    : filtered;
 
-  const chosen = picks.length ? picks : filtered.slice(0, 3);
-  if (!chosen.length) {
-    return "No approved listings matched your filter right now. Try adjusting your price or location filter on Browse Listings.";
-  }
+  const chosen = (picks.length ? picks : filtered).slice(0, budget !== null ? 10 : 3);
 
   const lines = chosen.map((l) => {
     const rating = Number(l.averageRating ?? l.rating ?? 0);
@@ -104,9 +111,12 @@ function localRecommend(query: string, listings: any[]) {
     return `- ${l.title} (${Number(l.price).toLocaleString("en-BD")} BDT, ${l.condition}, ${l.location})\n  ${note}\n  /listings/${l._id}`;
   });
 
-  const header = asksQuality
-    ? "Here is a quick quality & value check based on real listing data:"
-    : "Here are real Bechedaw listings I found:";
+  const header =
+    budget !== null
+      ? `Approved listings under ${budget.toLocaleString("en-BD")} BDT (${chosen.length} found):`
+      : asksQuality
+        ? "Here is a quick quality & value check based on real listing data:"
+        : "Here are real Bechedaw listings I found:";
 
   return `${header}\n${lines.join("\n")}\n\nOpen any listing to inspect full details and reviews.`;
 }
@@ -116,21 +126,15 @@ export async function chatAssistant(message: string) {
 
   const listings = await Listing.find({ status: "approved" })
     .populate("category", "name")
-    .sort({ views: -1, createdAt: -1 })
-    .limit(12)
+    .sort({ price: 1, views: -1, createdAt: -1 })
+    .limit(20)
     .lean();
 
   const budget = parseBudgetMax(message);
-  const sortedListings =
-    budget !== null
-      ? [...listings].sort((a: any, b: any) => {
-          const aOk = Number(a.price) <= budget ? 0 : 1;
-          const bOk = Number(b.price) <= budget ? 0 : 1;
-          return aOk - bOk || Number(a.price) - Number(b.price);
-        })
-      : listings;
+  const filteredListings =
+    budget !== null ? listings.filter((l: any) => Number(l.price) <= budget) : listings;
 
-  const context = sortedListings.map((l: any) => ({
+  const context = filteredListings.map((l: any) => ({
     id: String(l._id),
     title: l.title,
     price: l.price,
@@ -145,7 +149,7 @@ export async function chatAssistant(message: string) {
 
   if (!env.GEMINI_API_KEY) {
     return {
-      reply: localRecommend(message, sortedListings),
+      reply: localRecommend(message, listings),
       source: "local-fallback",
       listings: intentReply ? [] : context.slice(0, 5),
     };
@@ -153,8 +157,8 @@ export async function chatAssistant(message: string) {
 
   const prompt = `You are Bechedaw Assistant for a pre-owned marketplace.
 Rules:
+- If the user asks for a budget/price filter (like "Under 5k BDT"), list ONLY matching approved listings from context with BDT prices and /listings/<id> paths.
 - For FAQ / buying / payment (Stripe) / admin security questions, answer directly and accurately from FAQ without forcing listing cards.
-- For product/budget/location/quality questions, recommend ONLY from the provided listings with exact /listings/<id> paths.
 - ALWAYS display prices in BDT (e.g., "15,000 BDT"). NEVER use "$" or "USD".
 - When users ask if a product is good/bad/worth it, give a concise, honest assessment using condition, rating, and price.
 - Keep answers concise and helpful.
@@ -175,12 +179,12 @@ User message: ${message}`;
     });
     if (!r.ok) throw new Error(`Gemini error ${r.status}`);
     const json: any = await r.json();
-    const rawReply = json?.candidates?.[0]?.content?.parts?.[0]?.text || localRecommend(message, sortedListings);
+    const rawReply = json?.candidates?.[0]?.content?.parts?.[0]?.text || localRecommend(message, listings);
     const reply = rawReply.replace(/\$\s?([\d,]+(?:\.\d{1,2})?)/g, "$1 BDT");
     return { reply, source: "gemini", listings: intentReply ? [] : context.slice(0, 5) };
   } catch {
     return {
-      reply: localRecommend(message, sortedListings),
+      reply: localRecommend(message, listings),
       source: "local-fallback",
       listings: intentReply ? [] : context.slice(0, 5),
     };
