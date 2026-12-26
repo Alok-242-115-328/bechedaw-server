@@ -1,12 +1,11 @@
 import { env } from "../../config/env";
 import { Listing } from "../listings/listing.model";
 
-const FAQ = `Bechedaw is a community marketplace for pre-owned goods.
-- To buy: browse listings, open a listing, place an order and pay.
-- To sell: register with Sell intent, submit seller application, wait for admin approval, then create listings.
-- Listings require admin approval before appearing publicly.
-- Payments are verified server-side; never trust frontend price.
-- All prices on Bechedaw are in BDT (Bangladeshi Taka).`;
+const FAQ = `Bechedaw is a community marketplace for pre-owned goods (all prices in BDT).
+- How to buy: Browse Listings -> open a listing -> click Buy Now to create an order -> complete checkout -> track status (pending -> confirmed -> shipped -> delivered).
+- Payment method: Checkout supports Stripe-based payment verification; prices are verified server-side (never trust frontend price).
+- Admin protection & security: Public listings require admin approval before going live; role/ownership guards protect actions; orders and payments are verified on the server.
+- Selling: Register with Sell intent -> submit seller application -> wait for admin approval -> create listings.`;
 
 function parseBudgetMax(query: string): number | null {
   const q = query.toLowerCase();
@@ -28,9 +27,53 @@ function conditionNote(condition?: string, rating?: number): string {
   return `Check seller details & listing photos before ordering${ratingText}.`;
 }
 
-function localRecommend(query: string, listings: any[]) {
+function answerNonProductIntent(query: string): string | null {
   const q = query.toLowerCase();
-  const asksQuality = /(good|bad|worth|quality|reliable|safe|recommend|best)/i.test(q);
+
+  if (/(how to buy|buy|order|checkout|deliver|delivered|track)/.test(q)) {
+    return [
+      "How to buy on Bechedaw.com:",
+      "1. Open a listing and click Buy Now to create an order.",
+      "2. Proceed to Checkout and complete payment.",
+      "3. Track your order flow: pending -> confirmed -> shipped -> delivered (cancelled/refunded if applicable).",
+    ].join("\n");
+  }
+
+  if (/(payment|pay|stripe|method|card|bdt|refund)/.test(q)) {
+    return [
+      "Payment method & billing on Bechedaw.com:",
+      "- Active flow uses Stripe-based checkout/verification with all prices in BDT.",
+      "- Final pricing and payment confirmation are verified server-side (frontend price is never trusted).",
+    ].join("\n");
+  }
+
+  if (/(admin|security|protected|safe|scam|verify|approval|guard)/.test(q)) {
+    return [
+      "Admin protection & security:",
+      "- Listings go through admin approval before appearing publicly.",
+      "- Role & ownership guards block unauthorized actions (e.g., buying your own listing).",
+      "- Orders and payments are validated server-side, and historical records stay protected.",
+    ].join("\n");
+  }
+
+  if (/(sell|seller|create listing|apply)/.test(q)) {
+    return [
+      "How to sell on Bechedaw.com:",
+      "1. Register with Sell intent and submit a seller application.",
+      "2. Wait for admin approval.",
+      "3. Create listings from Seller Dashboard -> My Listings.",
+    ].join("\n");
+  }
+
+  return null;
+}
+
+function localRecommend(query: string, listings: any[]) {
+  const intentReply = answerNonProductIntent(query);
+  if (intentReply) return intentReply;
+
+  const q = query.toLowerCase();
+  const asksQuality = /(good|bad|worth|quality|reliable|safe|recommend|best|review)/.test(q);
   const budget = parseBudgetMax(query);
   const tokens = q.split(/\s+/).filter((t) => t.length > 1 && !["under", "below", "k"].includes(t));
 
@@ -69,6 +112,8 @@ function localRecommend(query: string, listings: any[]) {
 }
 
 export async function chatAssistant(message: string) {
+  const intentReply = answerNonProductIntent(message);
+
   const listings = await Listing.find({ status: "approved" })
     .populate("category", "name")
     .sort({ views: -1, createdAt: -1 })
@@ -102,16 +147,16 @@ export async function chatAssistant(message: string) {
     return {
       reply: localRecommend(message, sortedListings),
       source: "local-fallback",
-      listings: context.slice(0, 5),
+      listings: intentReply ? [] : context.slice(0, 5),
     };
   }
 
   const prompt = `You are Bechedaw Assistant for a pre-owned marketplace.
 Rules:
-- Recommend ONLY from the provided listings. Never invent items, prices, or availability.
+- For FAQ / buying / payment (Stripe) / admin security questions, answer directly and accurately from FAQ without forcing listing cards.
+- For product/budget/location/quality questions, recommend ONLY from the provided listings with exact /listings/<id> paths.
 - ALWAYS display prices in BDT (e.g., "15,000 BDT"). NEVER use "$" or "USD".
-- When users ask if a product is good/bad/worth it, give a concise, honest assessment using condition, rating, and price—and advise checking photos/seller details.
-- Include exact listing paths like /listings/<id> when mentioning products.
+- When users ask if a product is good/bad/worth it, give a concise, honest assessment using condition, rating, and price.
 - Keep answers concise and helpful.
 FAQ:
 ${FAQ}
@@ -132,12 +177,12 @@ User message: ${message}`;
     const json: any = await r.json();
     const rawReply = json?.candidates?.[0]?.content?.parts?.[0]?.text || localRecommend(message, sortedListings);
     const reply = rawReply.replace(/\$\s?([\d,]+(?:\.\d{1,2})?)/g, "$1 BDT");
-    return { reply, source: "gemini", listings: context.slice(0, 5) };
+    return { reply, source: "gemini", listings: intentReply ? [] : context.slice(0, 5) };
   } catch {
     return {
       reply: localRecommend(message, sortedListings),
       source: "local-fallback",
-      listings: context.slice(0, 5),
+      listings: intentReply ? [] : context.slice(0, 5),
     };
   }
 }
