@@ -10,16 +10,27 @@ const FAQ = `Bechedaw is a community marketplace for pre-owned goods.
 
 function parseBudgetMax(query: string): number | null {
   const q = query.toLowerCase();
-  const match = q.match(/(?:under|below|max|upto|up to|<=|<)\s*(\d+(?:\.\d+)?)\s*(k)?/i)
-    || q.match(/(\d+(?:\.\d+)?)\s*(k)?\s*(?:under|below)/i);
+  const match =
+    q.match(/(?:under|below|max|upto|up to|<=|<)\s*(\d+(?:\.\d+)?)\s*(k)?/i) ||
+    q.match(/(\d+(?:\.\d+)?)\s*(k)?\s*(?:under|below)/i);
   if (!match) return null;
   const num = Number(match[1]);
   if (Number.isNaN(num)) return null;
   return match[2] ? num * 1000 : num;
 }
 
+function conditionNote(condition?: string, rating?: number): string {
+  const c = String(condition || "").toLowerCase();
+  const ratingText = rating && rating > 0 ? ` (${rating.toFixed(1)}★)` : "";
+  if (c === "new") return `Brand new condition${ratingText} — lowest risk.`;
+  if (c === "like-new") return `Like-new condition${ratingText} — usually reliable, still inspect photos.`;
+  if (c === "good") return `Used/good condition${ratingText} — ask seller for recent photos & battery/wear check.`;
+  return `Check seller details & listing photos before ordering${ratingText}.`;
+}
+
 function localRecommend(query: string, listings: any[]) {
   const q = query.toLowerCase();
+  const asksQuality = /(good|bad|worth|quality|reliable|safe|recommend|best)/i.test(q);
   const budget = parseBudgetMax(query);
   const tokens = q.split(/\s+/).filter((t) => t.length > 1 && !["under", "below", "k"].includes(t));
 
@@ -44,10 +55,17 @@ function localRecommend(query: string, listings: any[]) {
     return "No approved listings matched your filter right now. Try adjusting your price or location filter on Browse Listings.";
   }
 
-  const lines = chosen.map(
-    (l) => `- ${l.title} (${Number(l.price).toLocaleString("en-BD")} BDT, ${l.condition}, ${l.location}) — /listings/${l._id}`
-  );
-  return `Here are real Bechedaw listings I found:\n${lines.join("\n")}\n\nClick any listing link below to open it directly.`;
+  const lines = chosen.map((l) => {
+    const rating = Number(l.averageRating ?? l.rating ?? 0);
+    const note = conditionNote(l.condition, rating);
+    return `- ${l.title} (${Number(l.price).toLocaleString("en-BD")} BDT, ${l.condition}, ${l.location})\n  ${note}\n  /listings/${l._id}`;
+  });
+
+  const header = asksQuality
+    ? "Here is a quick quality & value check based on real listing data:"
+    : "Here are real Bechedaw listings I found:";
+
+  return `${header}\n${lines.join("\n")}\n\nOpen any listing to inspect full details and reviews.`;
 }
 
 export async function chatAssistant(message: string) {
@@ -75,6 +93,8 @@ export async function chatAssistant(message: string) {
     condition: l.condition,
     location: l.location,
     category: l.category?.name,
+    rating: Number(l.averageRating ?? l.rating ?? 0),
+    qualityNote: conditionNote(l.condition, Number(l.averageRating ?? l.rating ?? 0)),
     url: `/listings/${l._id}`,
   }));
 
@@ -90,9 +110,8 @@ export async function chatAssistant(message: string) {
 Rules:
 - Recommend ONLY from the provided listings. Never invent items, prices, or availability.
 - ALWAYS display prices in BDT (e.g., "15,000 BDT"). NEVER use "$" or "USD".
+- When users ask if a product is good/bad/worth it, give a concise, honest assessment using condition, rating, and price—and advise checking photos/seller details.
 - Include exact listing paths like /listings/<id> when mentioning products.
-- If no listing fits, say so and suggest filters.
-- Answer platform FAQs using the FAQ.
 - Keep answers concise and helpful.
 FAQ:
 ${FAQ}
