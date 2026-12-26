@@ -5,29 +5,73 @@ const FAQ = `Bechedaw is a community marketplace for pre-owned goods.
 - To buy: browse listings, open a listing, place an order and pay.
 - To sell: register with Sell intent, submit seller application, wait for admin approval, then create listings.
 - Listings require admin approval before appearing publicly.
-- Payments are verified server-side; never trust frontend price.`;
+- Payments are verified server-side; never trust frontend price.
+- All prices on Bechedaw are in BDT (Bangladeshi Taka).`;
+
+function parseBudgetMax(query: string): number | null {
+  const q = query.toLowerCase();
+  const match = q.match(/(?:under|below|max|upto|up to|<=|<)\s*(\d+(?:\.\d+)?)\s*(k)?/i)
+    || q.match(/(\d+(?:\.\d+)?)\s*(k)?\s*(?:under|below)/i);
+  if (!match) return null;
+  const num = Number(match[1]);
+  if (Number.isNaN(num)) return null;
+  return match[2] ? num * 1000 : num;
+}
 
 function localRecommend(query: string, listings: any[]) {
   const q = query.toLowerCase();
-  const picks = listings.filter((l) => [l.title, l.description, l.location, l.condition].some((v) => String(v).toLowerCase().includes(q.split(" ")[0] || ""))).slice(0, 3);
-  const items = (picks.length ? picks : listings.slice(0, 3)).map((l) =>
-    `- ${l.title} ($${l.price}, ${l.condition}, ${l.location}) /listings/${l._id}`
+  const budget = parseBudgetMax(query);
+  const tokens = q.split(/\s+/).filter((t) => t.length > 1 && !["under", "below", "k"].includes(t));
+
+  let filtered = listings;
+  if (budget !== null) {
+    const withinBudget = listings.filter((l) => Number(l.price) <= budget);
+    if (withinBudget.length) filtered = withinBudget;
+  }
+
+  const picks = filtered
+    .filter((l) =>
+      tokens.some((tok) =>
+        [l.title, l.description, l.location, l.condition].some((v) =>
+          String(v || "").toLowerCase().includes(tok)
+        )
+      )
+    )
+    .slice(0, 3);
+
+  const chosen = picks.length ? picks : filtered.slice(0, 3);
+  if (!chosen.length) {
+    return "No approved listings matched your filter right now. Try adjusting your price or location filter on Browse Listings.";
+  }
+
+  const lines = chosen.map(
+    (l) => `- ${l.title} (${Number(l.price).toLocaleString("en-BD")} BDT, ${l.condition}, ${l.location}) — /listings/${l._id}`
   );
-  return `Here are real Bechedaw listings I found:\n${items.join("\n") || "- No approved listings available right now."}\n\nTip: You can filter by category, price, condition, and location on Browse Listings.`;
+  return `Here are real Bechedaw listings I found:\n${lines.join("\n")}\n\nClick any listing link below to open it directly.`;
 }
 
 export async function chatAssistant(message: string) {
-  // Pull real listings from DB only.
   const listings = await Listing.find({ status: "approved" })
     .populate("category", "name")
     .sort({ views: -1, createdAt: -1 })
     .limit(12)
     .lean();
 
-  const context = listings.map((l: any) => ({
+  const budget = parseBudgetMax(message);
+  const sortedListings =
+    budget !== null
+      ? [...listings].sort((a: any, b: any) => {
+          const aOk = Number(a.price) <= budget ? 0 : 1;
+          const bOk = Number(b.price) <= budget ? 0 : 1;
+          return aOk - bOk || Number(a.price) - Number(b.price);
+        })
+      : listings;
+
+  const context = sortedListings.map((l: any) => ({
     id: String(l._id),
     title: l.title,
     price: l.price,
+    priceFormatted: `${Number(l.price).toLocaleString("en-BD")} BDT`,
     condition: l.condition,
     location: l.location,
     category: l.category?.name,
@@ -35,17 +79,27 @@ export async function chatAssistant(message: string) {
   }));
 
   if (!env.GEMINI_API_KEY) {
-    return { reply: localRecommend(message, listings), source: "local-fallback", listings: context.slice(0, 5) };
+    return {
+      reply: localRecommend(message, sortedListings),
+      source: "local-fallback",
+      listings: context.slice(0, 5),
+    };
   }
 
   const prompt = `You are Bechedaw Assistant for a pre-owned marketplace.
 Rules:
 - Recommend ONLY from the provided listings. Never invent items, prices, or availability.
+- ALWAYS display prices in BDT (e.g., "15,000 BDT"). NEVER use "$" or "USD".
+- Include exact listing paths like /listings/<id> when mentioning products.
 - If no listing fits, say so and suggest filters.
 - Answer platform FAQs using the FAQ.
 - Keep answers concise and helpful.
-FAQ:\n${FAQ}\n
-Available approved listings JSON:\n${JSON.stringify(context)}\n
+FAQ:
+${FAQ}
+
+Available approved listings JSON:
+${JSON.stringify(context)}
+
 User message: ${message}`;
 
   try {
@@ -57,9 +111,14 @@ User message: ${message}`;
     });
     if (!r.ok) throw new Error(`Gemini error ${r.status}`);
     const json: any = await r.json();
-    const reply = json?.candidates?.[0]?.content?.parts?.[0]?.text || localRecommend(message, listings);
+    const rawReply = json?.candidates?.[0]?.content?.parts?.[0]?.text || localRecommend(message, sortedListings);
+    const reply = rawReply.replace(/\$\s?([\d,]+(?:\.\d{1,2})?)/g, "$1 BDT");
     return { reply, source: "gemini", listings: context.slice(0, 5) };
-  } catch (e) {
-    return { reply: localRecommend(message, listings), source: "local-fallback", listings: context.slice(0, 5) };
+  } catch {
+    return {
+      reply: localRecommend(message, sortedListings),
+      source: "local-fallback",
+      listings: context.slice(0, 5),
+    };
   }
 }
